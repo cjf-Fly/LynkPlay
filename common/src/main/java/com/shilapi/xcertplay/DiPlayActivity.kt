@@ -1619,6 +1619,13 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
 
     /** 清空已下载文件：先确认，避免误删正在安装的包。 */
     private fun confirmClearLinkAppDownloads() {
+        val busy = linkStates.values.any {
+            it.phase == LinkPhase.DOWNLOADING || it.phase == LinkPhase.INSTALLING
+        }
+        if (busy) {
+            toast(getString(R.string.settings_installer_clear_busy))
+            return
+        }
         val (count, bytes) = downloadedFileCount()
         if (count == 0) {
             toast(getString(R.string.settings_installer_clear_none))

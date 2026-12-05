@@ -54,6 +54,7 @@
     <string name="settings_installer_clear_downloads">清空已下载文件</string>
     <string name="settings_installer_clear_confirm">将删除 %1$d 个已下载 APK，共 %2$s，确定清空？</string>
     <string name="settings_installer_clear_none">没有可清空的已下载文件</string>
+    <string name="settings_installer_clear_busy">正在下载或安装中，请等它完成后再清空</string>
     <string name="settings_installer_clear_done">已清空 %1$d 个文件，释放 %2$s</string>
     <string name="settings_installer_quit">退出整个 App</string>
     <string name="settings_installer_quit_confirm">关闭 LynkPlay 的所有界面并彻底停止应用？</string>
