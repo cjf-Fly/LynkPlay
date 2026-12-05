@@ -1512,19 +1512,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         // 首次进入自动拉取应用列表。
         if (!linkAppListRequested) {
             linkAppListRequested = true
-            linkAppListLoading = true
-            Thread({
-                try {
-                    linkApps = LinkAppInstaller.fetchAppList()
-                } catch (e: Exception) {
-                    linkApps = emptyList()
-                    linkStates.clear()
-                    linkStates[0] = LinkUiState(LinkPhase.ERROR,
-                        text = e.message ?: getString(R.string.settings_installer_load_failed))
-                }
-                linkAppListLoading = false
-                runOnUiThread { render() }
-            }, "linkapp-load").start()
+            startLinkAppListLoad()
         }
         section(content, getString(R.string.settings_installer_app), R.drawable.ic_dp_advanced) { card ->
             when {
@@ -1534,6 +1522,17 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                     16, MUTED))
                 else -> renderAppCard(card)
             }
+            // 重新获取清单：远程列表新增/下架/改版本后，不必退出页面再进。
+            card.addView(
+                button(
+                    getString(
+                        if (linkAppListLoading) R.string.settings_installer_refreshing
+                        else R.string.settings_installer_refresh,
+                    ),
+                    false,
+                ) { refreshLinkAppList() }.apply { isEnabled = !linkAppListLoading },
+                matchButton(10, 56),
+            )
         }
         // 下载目录维护：清空已下载的 APK、退出整个应用。
         section(content, getString(R.string.settings_installer_maintenance), R.drawable.ic_dp_advanced) { card ->
@@ -1544,6 +1543,44 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 confirmQuitApplication()
             }, matchButton(10, 56))
         }
+    }
+
+    /** 有下载/安装在进行时，不允许换清单或清缓存，避免打断或删到半成品。 */
+    private fun linkAppBusy(): Boolean = linkStates.values.any {
+        it.phase == LinkPhase.DOWNLOADING || it.phase == LinkPhase.INSTALLING
+    }
+
+    /**
+     * 拉取远程应用清单。首次进入与手动刷新共用；
+     * 调用方负责在需要时 [render]（首次构建页面时不能再重入 render）。
+     */
+    private fun startLinkAppListLoad() {
+        linkAppListLoading = true
+        Thread({
+            var failure: String? = null
+            try {
+                linkApps = LinkAppInstaller.fetchAppList()
+            } catch (e: Exception) {
+                linkApps = emptyList()
+                failure = (e.message ?: getString(R.string.settings_installer_load_failed)).take(120)
+            }
+            // 清单变了，旧的每 App 状态与 MD5 判定都不再可信，统一复位。
+            linkStates.clear()
+            if (failure != null) linkStates[0] = LinkUiState(LinkPhase.ERROR, text = failure)
+            if (linkAppIndex >= linkApps.size) linkAppIndex = 0
+            linkAppListLoading = false
+            runOnUiThread { render() }
+        }, "linkapp-load").start()
+    }
+
+    private fun refreshLinkAppList() {
+        if (linkAppListLoading) return
+        if (linkAppBusy()) {
+            toast(getString(R.string.settings_installer_refresh_busy))
+            return
+        }
+        startLinkAppListLoad()
+        render() // 立刻把按钮切成"正在重新获取…"并禁用，避免连点
     }
 
     /** 渲染单个 App 卡片：严格按当前 phase 显示唯一状态 + 唯一按钮。 */
@@ -1619,10 +1656,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
 
     /** 清空已下载文件：先确认，避免误删正在安装的包。 */
     private fun confirmClearLinkAppDownloads() {
-        val busy = linkStates.values.any {
-            it.phase == LinkPhase.DOWNLOADING || it.phase == LinkPhase.INSTALLING
-        }
-        if (busy) {
+        if (linkAppBusy()) {
             toast(getString(R.string.settings_installer_clear_busy))
             return
         }
