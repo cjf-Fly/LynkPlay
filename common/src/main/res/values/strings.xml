@@ -425,6 +425,14 @@
     <string name="settings_installer_installing">Installing…</string>
     <string name="settings_installer_submitted">Installation submitted</string>
     <string name="settings_installer_install_failed">Installation failed</string>
+    <string name="settings_installer_maintenance">Maintenance</string>
+    <string name="settings_installer_clear_downloads">Clear downloaded files</string>
+    <string name="settings_installer_clear_confirm">Delete %1$d downloaded APK(s), %2$s in total?</string>
+    <string name="settings_installer_clear_none">No downloaded files to clear</string>
+    <string name="settings_installer_clear_done">Cleared %1$d file(s), freed %2$s</string>
+    <string name="settings_installer_quit">Quit LynkPlay</string>
+    <string name="settings_installer_quit_confirm">Close all LynkPlay screens and stop the app completely?</string>
+    <string name="settings_installer_quit_active">A CarPlay session is active. Quitting closes it and disconnects the phone. Continue?</string>
     <string name="settings_installer_pending">Another installation is awaiting confirmation</string>
     <string name="setup_needs_attention">Setup needs attention</string>
     <string name="share">Share</string>

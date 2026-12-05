@@ -89,6 +89,7 @@ import com.shilapi.xcertplay.orchestration.MfiTarget
 import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
 import com.shilapi.xcertplay.settings.SettingsTheme
 import com.shilapi.xcertplay.settings.SettingsWidgets
+import com.shilapi.xcertplay.network.CarPlayVpnService
 import com.shilapi.xcertplay.setup.DiLinkGeneration
 import com.shilapi.xcertplay.vehicle.VehicleIntegration
 import com.shilapi.xcertplay.setup.SetupGuide
@@ -1534,6 +1535,15 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 else -> renderAppCard(card)
             }
         }
+        // 下载目录维护：清空已下载的 APK、退出整个应用。
+        section(content, getString(R.string.settings_installer_maintenance), R.drawable.ic_dp_advanced) { card ->
+            card.addView(button(getString(R.string.settings_installer_clear_downloads), false) {
+                confirmClearLinkAppDownloads()
+            }, matchButton(0, 56))
+            card.addView(button(getString(R.string.settings_installer_quit), false) {
+                confirmQuitApplication()
+            }, matchButton(10, 56))
+        }
     }
 
     /** 渲染单个 App 卡片：严格按当前 phase 显示唯一状态 + 唯一按钮。 */
@@ -1591,6 +1601,86 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 }
             }
         }
+    }
+
+    /** 已下载 APK 的缓存目录；与 [linkAppCachedFile] 的路径必须保持一致。 */
+    private fun linkAppCacheDir(): File = File(filesDir, "linkapp")
+
+    private fun formatDownloadSize(bytes: Long): String = when {
+        bytes >= 1024L * 1024L -> String.format(Locale.ROOT, "%.1f MB", bytes / 1024.0 / 1024.0)
+        bytes >= 1024L -> String.format(Locale.ROOT, "%d KB", bytes / 1024L)
+        else -> "$bytes B"
+    }
+
+    private fun downloadedFileCount(): Pair<Int, Long> {
+        val files = linkAppCacheDir().listFiles()?.filter { it.isFile } ?: emptyList()
+        return files.size to files.sumOf { it.length() }
+    }
+
+    /** 清空已下载文件：先确认，避免误删正在安装的包。 */
+    private fun confirmClearLinkAppDownloads() {
+        val (count, bytes) = downloadedFileCount()
+        if (count == 0) {
+            toast(getString(R.string.settings_installer_clear_none))
+            return
+        }
+        appDialogBuilder()
+            .setTitle(getString(R.string.settings_installer_clear_downloads))
+            .setMessage(getString(R.string.settings_installer_clear_confirm, count, formatDownloadSize(bytes)))
+            .setPositiveButton(getString(R.string.settings_installer_clear_downloads)) { _, _ ->
+                clearLinkAppDownloads()
+            }
+            .setNegativeButton(getString(R.string.cancel), null)
+            .show()
+    }
+
+    private fun clearLinkAppDownloads() {
+        val dir = linkAppCacheDir()
+        var removed = 0
+        var freed = 0L
+        dir.listFiles()?.forEach { file ->
+            val length = if (file.isFile) file.length() else 0L
+            val ok = runCatching {
+                if (file.isDirectory) file.deleteRecursively() else file.delete()
+            }.getOrDefault(false)
+            if (ok) {
+                removed += 1
+                freed += length
+            }
+        }
+        // 已下载状态一律回到 IDLE，避免残留"已下载/MD5 匹配"的旧提示。
+        linkMd5Cache.clear()
+        linkStates.keys.toList().forEach { linkStates[it] = LinkUiState(LinkPhase.IDLE) }
+        render()
+        if (removed == 0) {
+            toast(getString(R.string.settings_installer_clear_none))
+        } else {
+            toast(getString(R.string.settings_installer_clear_done, removed, formatDownloadSize(freed)))
+        }
+    }
+
+    /** 退出整个应用：先确认，正在投屏时提示会断开连接。 */
+    private fun confirmQuitApplication() {
+        val sessionActive = runCatching { CarPlayBackgroundSession.hasSession() }.getOrDefault(false)
+        appDialogBuilder()
+            .setTitle(getString(R.string.settings_installer_quit))
+            .setMessage(
+                if (sessionActive) getString(R.string.settings_installer_quit_active)
+                else getString(R.string.settings_installer_quit_confirm),
+            )
+            .setPositiveButton(getString(R.string.settings_installer_quit)) { _, _ -> quitApplication() }
+            .setNegativeButton(getString(R.string.cancel), null)
+            .show()
+    }
+
+    private fun quitApplication() {
+        // 顺序：停投屏相关服务 → 结束所有界面 → 自毁进程，保证"退出整个 App"没有残留。
+        runCatching { stopService(Intent(this, DiPlaySessionService::class.java)) }
+        runCatching { stopService(Intent(this, CarPlayVpnService::class.java)) }
+        finishAffinity()
+        handler.postDelayed({
+            runCatching { android.os.Process.killProcess(android.os.Process.myPid()) }
+        }, 300L)
     }
 
     /** 返回已缓存的 APK（文件在即可安装）；MD5 仅作提示。 */
