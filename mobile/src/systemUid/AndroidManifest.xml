@@ -3,6 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:sharedUserId="android.uid.system">
     <!-- 此构建校验平台签名；用户主动授权时可直接开启 USB 与地图权限。 -->
+    <!-- sharedUserId=android.uid.system + BX11 平台 key → signature 权限生效 -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.MANAGE_APP_OPS_MODES"

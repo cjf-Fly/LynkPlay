@@ -6045,8 +6045,14 @@ class CarPlayHostActivity : ComponentActivity() {
             startupRetryButton?.visibility = View.VISIBLE
             if (startupFailure == WirelessStartupFailure.HOTSPOT_CONFIGURATION) {
                 // Its cause is in English, for the report; the help line below says what to check.
+                // Keep the concrete cause (SSID/channel/band/security mismatch) in both the UI and
+                // the diagnostic report — otherwise every configuration problem looks identical
+                // and cannot be fixed from a report.
+                appendLog("wireless startup configuration cause: $englishReason")
                 setConnectionStage("${getString(R.string.hotspot_network_not_ready)}\n" +
-                    getString(R.string.wireless_startup_retries_exhausted))
+                    "$reason\n" + getString(R.string.wireless_startup_retries_exhausted),
+                    "${getString(R.string.hotspot_network_not_ready)}\n" +
+                    "$englishReason\n" + getString(R.string.wireless_startup_retries_exhausted))
             } else if (!startupFailure.retryable) {
                 setConnectionStage(reason, englishReason)
             } else {

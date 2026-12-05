@@ -48,6 +48,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.shilapi.xcertplay.update.SessionInstallState
 import com.shilapi.xcertplay.update.SessionUpdateInstaller
+import com.shilapi.xcertplay.update.LinkAppInstaller
 import com.shilapi.xcertplay.adb.LocalAdb
 import com.shilapi.xcertplay.airplay.CarPlayClusterDisplay
 import com.shilapi.xcertplay.airplay.CarPlayDisplayScale
@@ -108,7 +109,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 internal enum class SettingsCategory {
-    OVERVIEW, CONNECTION, DISPLAY, AUDIO, NAVIGATION, VEHICLE, LANGUAGE, DIAGNOSTICS, ADVANCED, ABOUT,
+    OVERVIEW, CONNECTION, DISPLAY, AUDIO, NAVIGATION, VEHICLE, LANGUAGE, DIAGNOSTICS, ADVANCED, INSTALLER, ABOUT,
 }
 
 /** A settings card. Every entry needs one category in [SettingsInformationArchitecture]; see AGENTS.md. */
@@ -164,6 +165,7 @@ internal object SettingsInformationArchitecture {
             SettingsSection.NAVIGATION_WHEEL,
             SettingsSection.AMBIENT_LIGHTING,
         ),
+        SettingsCategory.INSTALLER to emptySet(),
     )
 }
 
@@ -185,6 +187,55 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     internal var carRhythmSupportCheck: (Context) -> java.util.concurrent.CompletableFuture<Boolean> =
         com.shilapi.xcertplay.hud.BydCarMusicRhythm::checkSupport
     private var settingsCategory = SettingsCategory.OVERVIEW
+    // 三方应用安装器（单一互斥状态机：每个 App 一个状态，一次只显示一种状态）。
+    private var linkApps: List<LinkAppInstaller.LinkApp> = emptyList()
+    private var linkAppIndex = 0
+    private var linkAppListLoading = false
+    private var linkAppListRequested = false
+    private val linkStates = mutableMapOf<Int, LinkUiState>()
+    // 进度节流：避免大文件下载时每次回调都 render（168MB 文件会回调几千次，卡死主线程）。
+    private var linkLastProgressPercent = -1
+    private var linkLastProgressTime = 0L
+    // MD5 校验结果缓存（大文件每次 render 都算 MD5 会卡死主线程）。
+    private val linkMd5Cache = mutableMapOf<String, Boolean>() // key=absPath|expectMd5
+
+    /** 安装器 UI 状态（互斥）。 */
+    private enum class LinkPhase { IDLE, DOWNLOADING, READY, INSTALLING, DONE, ERROR }
+    private data class LinkUiState(
+        val phase: LinkPhase = LinkPhase.IDLE,
+        val percent: Int = -1,       // 下载进度 0..100，-1 未知
+        val text: String = "",       // 附加信息（错误/说明）
+    )
+    /** 取某 App 的当前状态；未初始化时按本地缓存（文件在 + MD5 与列表一致）决定 IDLE 或 READY。 */
+    private fun linkState(index: Int): LinkUiState {
+        linkStates[index]?.let { return it }
+        val app = linkApps.getOrNull(index)
+        val init = if (app != null && validCached(app) != null)
+            LinkUiState(LinkPhase.READY)
+        else LinkUiState(LinkPhase.IDLE)
+        linkStates[index] = init
+        return init
+    }
+
+    /** MD5 校验（带内存缓存，key=路径|长度|期望MD5）。大文件避免每次 render 重算。 */
+    private fun cachedMd5Ok(file: java.io.File, expectMd5: String): Boolean {
+        val key = "${file.absolutePath}|${file.length()}|$expectMd5"
+        linkMd5Cache[key]?.let { return it }
+        val ok = LinkAppInstaller.matchesMd5(file, expectMd5)
+        linkMd5Cache[key] = ok
+        return ok
+    }
+
+    /** 有效缓存：文件存在 + MD5 与列表选中项一致；MD5 不符视为无效（丢弃重下）。 */
+    private fun validCached(app: LinkAppInstaller.LinkApp): java.io.File? {
+        val f = linkAppCachedFile(app) ?: return null
+        if (!cachedMd5Ok(f, app.md5)) {
+            f.delete() // MD5 不符，删掉脏文件
+            return null
+        }
+        return f
+    }
+    private fun setLinkState(index: Int, state: LinkUiState) { linkStates[index] = state; render() }
     private var connectionSettingsReturnCategory: SettingsCategory? = null
     private var setupStep = SetupGuide.STEP_CAR
     private var setupFromSettings = false
@@ -1189,6 +1240,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         SettingsCategory.VEHICLE -> R.drawable.ic_dp_car
         SettingsCategory.DIAGNOSTICS -> R.drawable.ic_dp_diagnostics
         SettingsCategory.ADVANCED -> R.drawable.ic_dp_advanced
+        SettingsCategory.INSTALLER -> R.drawable.ic_dp_advanced
         SettingsCategory.LANGUAGE -> R.drawable.ic_dp_language
         SettingsCategory.ABOUT -> R.drawable.ic_dp_about
     }
@@ -1202,6 +1254,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         SettingsCategory.VEHICLE -> R.string.settings_vehicle
         SettingsCategory.DIAGNOSTICS -> R.string.diagnostics
         SettingsCategory.ADVANCED -> R.string.settings_advanced
+        SettingsCategory.INSTALLER -> R.string.settings_installer
         SettingsCategory.LANGUAGE -> R.string.language_section_title
         SettingsCategory.ABOUT -> R.string.about
     })
@@ -1216,6 +1269,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             SettingsCategory.VEHICLE -> vehicleSettings(content)
             SettingsCategory.DIAGNOSTICS -> diagnosticsSettings(content)
             SettingsCategory.ADVANCED -> advancedSettings(content)
+            SettingsCategory.INSTALLER -> installerSettings(content)
             SettingsCategory.LANGUAGE -> {
                 settingsPageTitle(content, getString(R.string.language_section_title), getString(R.string.settings_language_summary))
                 renderSections(content, SettingsInformationArchitecture.sectionsByCategory.getValue(SettingsCategory.LANGUAGE))
@@ -1249,6 +1303,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             SettingsCategory.ABOUT to R.string.about_diplay,
             SettingsCategory.DIAGNOSTICS to R.string.settings_diagnostics_summary,
             SettingsCategory.ADVANCED to R.string.settings_advanced_subtitle,
+            SettingsCategory.INSTALLER to R.string.settings_installer_subtitle,
         )
         val categoryGap = dp(SETTINGS_BLOCK_GAP_DP)
         val twoColumns = isExpandedSettingsLayout && resources.configuration.let {
@@ -1444,7 +1499,160 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 settingsCategory = SettingsCategory.ADVANCED
                 render()
             }, matchButton(14, 56))
+            card.addView(button(getString(R.string.settings_installer), false) {
+                settingsCategory = SettingsCategory.INSTALLER
+                render()
+            }, matchButton(10, 56))
         }
+    }
+
+    private fun installerSettings(content: LinearLayout) {
+        settingsPageTitle(content, getString(R.string.settings_installer), getString(R.string.settings_installer_subtitle))
+        // 首次进入自动拉取应用列表。
+        if (!linkAppListRequested) {
+            linkAppListRequested = true
+            linkAppListLoading = true
+            Thread({
+                try {
+                    linkApps = LinkAppInstaller.fetchAppList()
+                } catch (e: Exception) {
+                    linkApps = emptyList()
+                    linkStates.clear()
+                    linkStates[0] = LinkUiState(LinkPhase.ERROR,
+                        text = e.message ?: getString(R.string.settings_installer_load_failed))
+                }
+                linkAppListLoading = false
+                runOnUiThread { render() }
+            }, "linkapp-load").start()
+        }
+        section(content, getString(R.string.settings_installer_app), R.drawable.ic_dp_advanced) { card ->
+            when {
+                linkAppListLoading -> card.addView(label(getString(R.string.settings_installer_loading), 16, MUTED))
+                linkApps.isEmpty() -> card.addView(label(
+                    linkState(0).text.takeIf { it.isNotBlank() } ?: getString(R.string.settings_installer_empty),
+                    16, MUTED))
+                else -> renderAppCard(card)
+            }
+        }
+    }
+
+    /** 渲染单个 App 卡片：严格按当前 phase 显示唯一状态 + 唯一按钮。 */
+    private fun renderAppCard(card: LinearLayout) {
+        if (linkAppIndex >= linkApps.size) linkAppIndex = 0
+        val index = linkAppIndex
+        val app = linkApps[index]
+        val state = linkState(index)
+
+        // 下拉选择
+        choice(card, getString(R.string.settings_installer_pick), linkApps.map { it.label }, index, reconnects = false) {
+            linkAppIndex = it
+            render() // 切到别的 App，各自状态独立，不互相残留
+        }
+        card.addView(label(app.packageName, 14, MUTED))
+        card.addView(label("v${app.versionName}", 14, MUTED))
+
+        // 状态区：每个 phase 只显示一行，绝不叠加。
+        when (state.phase) {
+            LinkPhase.IDLE ->
+                card.addView(label(getString(R.string.settings_installer_not_downloaded), 14, MUTED))
+            LinkPhase.DOWNLOADING ->
+                card.addView(label(getString(R.string.settings_installer_downloading,
+                    if (state.percent >= 0) state.percent else 0), 16, ACCENT, true))
+            LinkPhase.READY ->
+                // 本地已有文件且 MD5 与列表一致 → 提示是否继续安装。
+                card.addView(label(getString(R.string.settings_installer_continue), 14, ACCENT))
+            LinkPhase.INSTALLING ->
+                card.addView(label(getString(R.string.settings_installer_installing), 16, ACCENT, true))
+            LinkPhase.DONE ->
+                card.addView(label(state.text.ifBlank { getString(R.string.settings_installer_submitted) }, 14, ACCENT))
+            LinkPhase.ERROR ->
+                card.addView(label(state.text.ifBlank { getString(R.string.settings_installer_install_failed) }, 14, WARNING))
+        }
+
+        // 按钮区：每个 phase 唯一按钮（下载中/安装中不可点，避免重复操作）。
+        when (state.phase) {
+            LinkPhase.IDLE, LinkPhase.ERROR -> card.addView(
+                button(getString(R.string.settings_installer_download), false) { startLinkAppDownload(index) },
+                matchButton(10, 56))
+            LinkPhase.DOWNLOADING, LinkPhase.INSTALLING -> card.addView(
+                button(getString(R.string.settings_installer_loading), false) {}.apply { isEnabled = false },
+                matchButton(10, 56))
+            LinkPhase.READY, LinkPhase.DONE -> {
+                // 有文件 + MD5 匹配 → 显示安装；否则回落到下载（不显示"待确认"）。
+                val file = validCached(app)
+                if (file != null) {
+                    card.addView(button(getString(R.string.settings_installer_install), true) {
+                        confirmLinkAppInstall(index, file, app)
+                    }, matchButton(10, 56))
+                } else {
+                    card.addView(button(getString(R.string.settings_installer_download), false) {
+                        startLinkAppDownload(index)
+                    }, matchButton(10, 56))
+                }
+            }
+        }
+    }
+
+    /** 返回已缓存的 APK（文件在即可安装）；MD5 仅作提示。 */
+    private fun linkAppCachedFile(app: LinkAppInstaller.LinkApp): java.io.File? {
+        val f = java.io.File(java.io.File(filesDir, "linkapp"), "${app.packageName}-${app.versionName}.apk")
+        return if (f.isFile && f.length() > 0) f else null
+    }
+
+    private fun startLinkAppDownload(index: Int) {
+        val app = linkApps.getOrNull(index) ?: return
+        if (linkState(index).phase == LinkPhase.DOWNLOADING) return
+        linkLastProgressPercent = -1
+        linkLastProgressTime = 0L
+        linkMd5Cache.clear() // 文件要变了，清掉旧 MD5 缓存
+        setLinkState(index, LinkUiState(LinkPhase.DOWNLOADING, percent = 0))
+        Thread({
+            val file = try {
+                LinkAppInstaller.download(this, app) { written, total ->
+                    val percent = if (total != null && total > 0) (written * 100 / total).toInt() else -1
+                    // 节流：每 1% 且至少 250ms 才刷新一次，避免大文件下载时刷爆主线程。
+                    val now = System.currentTimeMillis()
+                    if (percent != linkLastProgressPercent && now - linkLastProgressTime >= 250) {
+                        linkLastProgressPercent = percent
+                        linkLastProgressTime = now
+                        runOnUiThread { setLinkState(index, LinkUiState(LinkPhase.DOWNLOADING, percent = percent)) }
+                    }
+                }
+            } catch (e: Exception) {
+                val msg = (e.message ?: getString(R.string.settings_installer_download_failed)).take(120)
+                runOnUiThread { setLinkState(index, LinkUiState(LinkPhase.ERROR, text = msg)) }
+                return@Thread
+            }
+            // 下载成功：文件存在 + MD5 与列表一致才置 READY；MD5 不符判失败。
+            if (file.isFile && file.length() > 0 && cachedMd5Ok(file, app.md5)) {
+                runOnUiThread { setLinkState(index, LinkUiState(LinkPhase.READY)) }
+            } else {
+                runOnUiThread { setLinkState(index, LinkUiState(LinkPhase.ERROR,
+                    text = getString(R.string.settings_installer_md5_mismatch))) }
+            }
+        }, "linkapp-download-$index").start()
+    }
+
+    private fun confirmLinkAppInstall(index: Int, apk: java.io.File, app: LinkAppInstaller.LinkApp) {
+        // 安装确认只按"本地文件 + MD5 与列表一致"判断；自更新 SessionInstallState 与本链路无关，不读它。
+        if (validCached(app) == null) {
+            setLinkState(index, LinkUiState(LinkPhase.IDLE))
+            return
+        }
+        appDialogBuilder()
+            .setTitle(getString(R.string.settings_installer_install))
+            .setMessage(getString(R.string.settings_installer_install_confirm, app.name, app.versionName))
+            .setNegativeButton(getString(R.string.cancel), null)
+            .setPositiveButton(getString(R.string.settings_installer_install)) { _, _ ->
+                setLinkState(index, LinkUiState(LinkPhase.INSTALLING))
+                Thread({
+                    val ok = LinkAppInstaller.install(this, apk, app.packageName)
+                    runOnUiThread {
+                        setLinkState(index, if (ok) LinkUiState(LinkPhase.DONE)
+                            else LinkUiState(LinkPhase.ERROR, text = getString(R.string.settings_installer_install_failed)))
+                    }
+                }, "linkapp-install-$index").start()
+            }.show()
     }
 
     private fun diagnosticsSettings(content: LinearLayout) {

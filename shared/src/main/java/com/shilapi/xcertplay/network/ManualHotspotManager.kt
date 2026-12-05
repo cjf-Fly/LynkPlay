@@ -357,13 +357,20 @@ class ManualHotspotManager(
         else -> "Unknown band"
     }
 
+    /**
+     * Android reports SSIDs either as quoted UTF-8 text ("MyNet") or, when the name contains
+     * characters that cannot be represented that way, as an unquoted hex byte string
+     * (e.g. 4c594e4b26434f5f3036 for "LYNK&CO_06"). The car head-unit hotspot prefix contains
+     * '&', so on some firmware the framework returns the hex form and a plain unquote leaves
+     * the raw hex digits, which never match the saved human-readable name (#762 BX11).
+     * Decode that hex form back to UTF-8 so both sides compare as the same text.
+     */
     private fun unquote(value: String?): String? {
         if (value == null) return null
-        return if (value.length >= 2 && value.first() == '"' && value.last() == '"') {
-            value.substring(1, value.length - 1)
-        } else {
-            value
+        if (value.length >= 2 && value.first() == '"' && value.last() == '"') {
+            return value.substring(1, value.length - 1)
         }
+        return decodeSsidHex(value) ?: value
     }
 
     private fun ByteArray.toMacAddressString(): String =
@@ -394,6 +401,26 @@ class ManualHotspotManager(
          */
         fun isFiveGhzCompanion(apSsid: String, expectedSsid: String): Boolean =
             apSsid.isNotEmpty() && FIVE_GHZ_SUFFIXES.any { expectedSsid.equals(apSsid + it, ignoreCase = true) }
+
+        /**
+         * Android may report an SSID as unquoted hex bytes when the name has characters such as
+         * '&' (car hotspot prefix "LYNK&CO_06"). Decode those bytes back to UTF-8 text so it can
+         * be compared with the human-readable name saved in settings. Returns null when the
+         * input is not an even-length all-hex string or does not decode to printable UTF-8.
+         */
+        internal fun decodeSsidHex(value: String): String? {
+            if (value.length < 2 || value.length % 2 != 0) return null
+            val bytes = ByteArray(value.length / 2)
+            for (i in bytes.indices) {
+                val hi = Character.digit(value[i * 2], 16)
+                val lo = Character.digit(value[i * 2 + 1], 16)
+                if (hi < 0 || lo < 0) return null
+                bytes[i] = ((hi shl 4) or lo).toByte()
+            }
+            val text = runCatching { String(bytes, Charsets.UTF_8) }.getOrNull() ?: return null
+            if (text.any { it == '\uFFFD' || it < ' ' }) return null
+            return text.ifEmpty { null }
+        }
     }
 }
 
