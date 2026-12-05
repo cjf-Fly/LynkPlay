@@ -230,6 +230,10 @@
     <string name="hide_top_bar">Hide top bar</string>
     <string name="hotspot_name">Hotspot name</string>
     <string name="hotspot_password">Hotspot password</string>
+    <string name="settings_hotspot_read">Read from car</string>
+    <string name="settings_hotspot_read_ok">Loaded from the car hotspot: %1$s</string>
+    <string name="settings_hotspot_read_ok_no_password">Loaded %1$s — the password could not be read, enter it manually</string>
+    <string name="settings_hotspot_read_failed">Could not read the car hotspot configuration</string>
     <string name="hotspot_password_contains_u_0000">Hotspot password contains U+0000</string>
     <string name="hotspot_setup">Hotspot setup</string>
     <string name="hotspot_ssid">Hotspot SSID</string>

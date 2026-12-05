@@ -224,6 +224,10 @@
     <string name="hide_top_bar">隐藏顶部状态栏</string>
     <string name="hotspot_name">热点名称</string>
     <string name="hotspot_password">热点密码</string>
+    <string name="settings_hotspot_read">读取</string>
+    <string name="settings_hotspot_read_ok">已从车机热点读取：%1$s</string>
+    <string name="settings_hotspot_read_ok_no_password">已读取 %1$s，但密码读不到，请手动填写</string>
+    <string name="settings_hotspot_read_failed">读取失败：车机热点配置不可读</string>
     <string name="hotspot_password_contains_u_0000">热点密码包含 U+0000</string>
     <string name="hotspot_setup">热点设置</string>
     <string name="hotspot_ssid">热点 SSID</string>

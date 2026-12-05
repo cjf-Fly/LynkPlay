@@ -89,6 +89,7 @@ import com.shilapi.xcertplay.orchestration.MfiTarget
 import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
 import com.shilapi.xcertplay.settings.SettingsTheme
 import com.shilapi.xcertplay.settings.SettingsWidgets
+import com.shilapi.xcertplay.network.CarHotspotConfigReader
 import com.shilapi.xcertplay.network.CarPlayVpnService
 import com.shilapi.xcertplay.setup.DiLinkGeneration
 import com.shilapi.xcertplay.vehicle.VehicleIntegration
@@ -4199,6 +4200,13 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         val dialogContext = appDialogContext()
         val fields = column().apply { setPadding(dp(24), dp(12), dp(24), dp(12)) }
         fields.addView(label(getString(if (existingWifi) R.string.existing_wifi_instructions else R.string.copy_these_from_the_car_s_hotspot_settings_use_5_ghz_if_av), 16, MUTED))
+        // 提前声明：SSID 旁的「读取」按钮会在回填时更新加密方式与提示行。
+        val securityModes = listOf(ManualHotspotSecurity.WPA2, ManualHotspotSecurity.WPA3_TRANSITION, ManualHotspotSecurity.WPA3)
+        val securityTitles = listOf(getString(R.string.wpa2), getString(R.string.wpa3_transition), getString(R.string.wpa3))
+        var protectedSecurity = AirPlayPersistence.loadManualHotspotSecurity(this)
+            .takeIf { it in securityModes } ?: ManualHotspotSecurity.WPA2
+        val error = label("", 14, WARNING)
+        error.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         val ssid = EditText(dialogContext).apply {
             hint = getString(if (existingWifi) R.string.existing_wifi_ssid else R.string.hotspot_name)
             setText(if (existingWifi) AirPlayPersistence.loadExistingWifiSsid(this@DiPlayActivity) else storedSsid())
@@ -4225,6 +4233,8 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             if (action == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) { hideKeyboard(); true } else false
         }
         val nameWarning = label(getString(R.string.settings_hotspot_name_non_english), 14, WARNING)
+        // 加密方式控件在下方创建；读取按钮先占位调用，等控件就绪后再填充实现。
+        var refreshSecurityControl: () -> Unit = {}
         fun updateNameWarning() {
             nameWarning.visibility = if (!existingWifi &&
                 com.shilapi.xcertplay.orchestration.ManualHotspotValidation.nameMayNotReachIphone(ssid.text.toString())
@@ -4236,7 +4246,36 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: android.text.Editable?) = updateNameWarning()
         })
-        fields.addView(ssid); fields.addView(nameWarning); fields.addView(password)
+        // 「读取」：车机能读到 SoftAP 配置时，名字/密码/加密方式直接回填，不必手抄。
+        val readHotspot = if (existingWifi) null else button(getString(R.string.settings_hotspot_read), false) {
+            val config = runCatching { CarHotspotConfigReader.read(this@DiPlayActivity) }.getOrNull()
+            if (config == null) {
+                error.text = getString(R.string.settings_hotspot_read_failed)
+            } else {
+                ssid.setText(config.ssid)
+                ssid.setSelection(ssid.text.length)
+                password.setText(config.passphrase)
+                password.setSelection(password.text.length)
+                if (config.security != ManualHotspotSecurity.OPEN) protectedSecurity = config.security
+                updateNameWarning()
+                refreshSecurityControl()
+                error.text = if (config.passphrase.isEmpty()) {
+                    getString(R.string.settings_hotspot_read_ok_no_password, config.ssid)
+                } else {
+                    getString(R.string.settings_hotspot_read_ok, config.ssid)
+                }
+            }
+        }
+        if (readHotspot != null) {
+            val ssidRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
+            ssidRow.addView(ssid, LinearLayout.LayoutParams(0, -2, 1f))
+            ssidRow.addView(readHotspot, LinearLayout.LayoutParams(dp(104), dp(48)).apply { leftMargin = dp(8) })
+            fields.addView(ssidRow)
+        } else {
+            fields.addView(ssid)
+        }
+        fields.addView(nameWarning)
+        fields.addView(password)
         // Some head units run their hotspot on an interface Android never reports as a tether, for
         // example the eth0.3 VLAN on a QUALCOMM CS11 unit (#573). The override is optional: it is
         // shown only for the car hotspot, and an empty value keeps the automatic choice.
@@ -4257,18 +4296,15 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 password.setSelection(password.text.length)
             }
         })
-        val securityModes = listOf(ManualHotspotSecurity.WPA2, ManualHotspotSecurity.WPA3_TRANSITION, ManualHotspotSecurity.WPA3)
-        val securityTitles = listOf(getString(R.string.wpa2), getString(R.string.wpa3_transition), getString(R.string.wpa3))
-        var protectedSecurity = AirPlayPersistence.loadManualHotspotSecurity(this)
-            .takeIf { it in securityModes } ?: ManualHotspotSecurity.WPA2
         if (!existingWifi) {
             lateinit var securityControl: Button
-            fun updateSecurityControl() {
+            val updateSecurityControl = {
                 val hasPassword = password.text.isNotEmpty()
                 val title = if (hasPassword) securityTitles[securityModes.indexOf(protectedSecurity)] else getString(R.string.open)
                 securityControl.text = "${getString(R.string.security)} · $title"
                 securityControl.isEnabled = hasPassword
             }
+            refreshSecurityControl = updateSecurityControl
             securityControl = button("", false) {
                 var pendingSecurity = protectedSecurity
                 appDialogBuilder().setTitle(getString(R.string.security))
@@ -4289,8 +4325,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             fields.addView(securityControl, matchButton(12, 60))
             fields.addView(label(getString(R.string.saved_for_your_next_connection), 15, MUTED))
         }
-        val error = label("", 14, WARNING)
-        error.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         fields.addView(error)
         val dialog = appDialogBuilder().setTitle(getString(if (existingWifi) R.string.existing_wifi_details else R.string.car_hotspot_details))
             .setView(ScrollView(dialogContext).apply { addView(fields) })
