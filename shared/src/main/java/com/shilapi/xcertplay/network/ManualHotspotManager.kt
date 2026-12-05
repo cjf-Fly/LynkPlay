@@ -42,27 +42,27 @@ class ManualHotspotManager(
     private var lastSampleLog = emptyList<String>()
     private val wifiManager = appContext.getSystemService(WifiManager::class.java)
         ?: throw IllegalStateException("WifiManager is unavailable")
-    private val expectedSsid = ssid
-    private val passphrase = passphrase
-    private val expectedBand = band
-    private val expectedChannel = channel
-    private val expectedSecurity = security.toIap2Security()
+    // 以下四项以车机当前运行的热点为准：start() 读到系统 AP 配置后会用真实值覆盖。
+    // 保存值只作为"读不到系统配置"时的兜底，避免车主改过热点名/密码/频段后连不上。
+    private var expectedSsid = ssid
+    private var expectedPassphrase = passphrase
+    private var expectedBand = band
+    private var expectedChannel = channel
+    private var expectedSecurity = security.toIap2Security()
 
     @Volatile
     private var closed = false
 
     init {
-        require(expectedSsid.isNotBlank()) { "ssid must not be blank" }
+        // 允许留空：留空表示"跟随车机当前热点"，由 start() 从系统 AP 配置读取。
         require('\u0000' !in expectedSsid) { "ssid must not contain U+0000" }
-        require('\u0000' !in passphrase) { "passphrase must not contain U+0000" }
-        require(passphrase.isEmpty() || passphrase.length in 8..63) {
+        require('\u0000' !in expectedPassphrase) { "passphrase must not contain U+0000" }
+        require(expectedPassphrase.isEmpty() || expectedPassphrase.length in 8..63) {
             "passphrase must be empty or between 8 and 63 characters"
         }
-        require(channel in 0..196) { "channel must be 0 or in 1..196" }
-        require(expectedSecurity == Iap2WirelessSecurity.NONE || passphrase.isNotEmpty()) {
-            "passphrase is required for secured manual hotspots"
-        }
-        require(expectedSecurity != Iap2WirelessSecurity.NONE || passphrase.isEmpty()) {
+        require(expectedChannel in 0..196) { "channel must be 0 or in 1..196" }
+        // 保存值为空时同样允许：密码与安全类型都可能从车机配置里读到。
+        require(expectedSecurity != Iap2WirelessSecurity.NONE || expectedPassphrase.isEmpty()) {
             "passphrase must be empty for open manual hotspots"
         }
     }
@@ -74,19 +74,28 @@ class ManualHotspotManager(
         require(timeoutMillis > 0) { "timeoutMillis must be positive" }
 
         val readConfiguration = readApConfiguration()
-        val companion = readConfiguration != null &&
-            isFiveGhzCompanion(apSsid = readConfiguration.ssid, expectedSsid = expectedSsid)
-        if (readConfiguration != null && readConfiguration.ssid != expectedSsid && !companion) {
+        val savedSsid = expectedSsid
+        val companion = readConfiguration != null && savedSsid.isNotBlank() &&
+            isFiveGhzCompanion(apSsid = readConfiguration.ssid, expectedSsid = savedSsid)
+        if (readConfiguration == null && savedSsid.isBlank()) {
             throw WirelessStartupException(WirelessStartupFailure.HOTSPOT_CONFIGURATION,
-                "Manual hotspot SSID does not match the active local AP configuration: " +
-                    "'${readConfiguration.ssid}'",
+                "Neither the car hotspot configuration nor a saved hotspot name is available",
             )
         }
+        // 车机当前热点才是唯一真相：车主改过名字/密码/频段后，保存值不该再挡住连接。
+        if (readConfiguration != null && readConfiguration.ssid.isNotBlank()) {
+            if (!companion && savedSsid.isNotBlank() && readConfiguration.ssid != savedSsid) {
+                onDiagnostic("saved SSID '$savedSsid' differs from the active AP " +
+                    "'${readConfiguration.ssid}'; following the active AP")
+            }
+            if (!companion) expectedSsid = readConfiguration.ssid
+        }
+        readConfiguration?.passphrase?.takeIf { it.isNotEmpty() }?.let { expectedPassphrase = it }
         // The Android configuration describes the 2.4 GHz network, so its channel, band and
         // frequency say nothing about the companion; only its security carries over.
         val apConfiguration = if (companion) null else readConfiguration
         if (companion) onDiagnostic("Manual hotspot uses the car's 5 GHz companion network of the configured hotspot")
-        validateApConfiguration(apConfiguration)
+        applyApConfiguration(apConfiguration)
 
         // 只在候选证据变化时记录，避免每 250ms 重复输出。
         val selected = ManualHotspotReadiness(
@@ -125,7 +134,7 @@ class ManualHotspotManager(
             scanFrequency != null -> scanFrequency
             else -> null
         }
-        val security = readConfiguration?.security ?: expectedSecurity
+        val security = expectedSecurity
         // Keep the existing IPv4-first endpoint selection and also publish the selected AP's
         // scoped IPv6 address, using the same dual-stack policy as existing Wi-Fi connections.
         val hostAddresses = network?.let {
@@ -136,8 +145,10 @@ class ManualHotspotManager(
             "hardwareAddressKnown=${localInterface.hardwareAddress != null} iface=${localInterface.name} " +
             "family=${if (localInterface.hostAddress is Inet6Address) "IPv6" else "IPv4"} " +
             "mdnsFamilies=${hostAddresses.joinToString("+") { address -> if (address is Inet6Address) "IPv6" else "IPv4" }}")
-        if (security != Iap2WirelessSecurity.NONE && passphrase.isEmpty()) {
-            throw WirelessStartupException(WirelessStartupFailure.HOTSPOT_CONFIGURATION, "Manual hotspot is secured but no passphrase was provided")
+        // 密码取自车机配置；读不到又确实需要密码时，才要求用户在设置里填一次。
+        if (security != Iap2WirelessSecurity.NONE && expectedPassphrase.isEmpty()) {
+            throw WirelessStartupException(WirelessStartupFailure.HOTSPOT_CONFIGURATION,
+                "Manual hotspot is secured but neither the car's passphrase nor a saved one is available")
         }
 
         if (channel == 0) {
@@ -151,7 +162,7 @@ class ManualHotspotManager(
         val observedBandLabel = wifiBandLabel(apConfiguration?.band)
         return WirelessHotspotInfo(
             ssid = expectedSsid,
-            passphrase = passphrase,
+            passphrase = expectedPassphrase,
             security = security,
             channel = channel,
             frequencyMHz = frequencyMHz,
@@ -186,46 +197,44 @@ class ManualHotspotManager(
         interfaces.close()
     }
 
-    private fun validateApConfiguration(configuration: ManualApConfiguration?) {
+    /**
+     * 用实际 AP 配置覆盖保存值。与保存值不同只记诊断，不再中止启动：
+     * 车主在车机里改过频段/信道/加密方式时，逐项比对只会得到"改了就永远连不上"。
+     */
+    private fun applyApConfiguration(configuration: ManualApConfiguration?) {
         configuration ?: return
-        if (expectedChannel > 0 && configuration.channel > 0 &&
-            configuration.channel != expectedChannel
-        ) {
-            throw WirelessStartupException(WirelessStartupFailure.HOTSPOT_CONFIGURATION,
-                "Manual hotspot channel ${configuration.channel} does not match configured " +
-                "channel $expectedChannel",
-            )
+        if (configuration.channel > 0 && configuration.channel != expectedChannel) {
+            onDiagnostic("saved channel $expectedChannel differs from the active AP channel " +
+                "${configuration.channel}; following the active AP")
+            expectedChannel = configuration.channel
         }
         val actualBand = when (configuration.band) {
             1 -> ManualHotspotBand.GHZ_2_4
             2 -> ManualHotspotBand.GHZ_5
             else -> null
         }
-        if (actualBand != null && expectedBand != ManualHotspotBand.AUTO &&
-            actualBand != expectedBand
-        ) {
-            throw WirelessStartupException(WirelessStartupFailure.HOTSPOT_CONFIGURATION,
-                "Manual hotspot band ${wifiBandLabel(configuration.band)} does not match " +
-                    "configured band ${wifiBandLabel(if (expectedBand == ManualHotspotBand.GHZ_2_4) 1 else 2)}",
-            )
+        if (actualBand != null && expectedBand != ManualHotspotBand.AUTO && actualBand != expectedBand) {
+            onDiagnostic("saved band differs from the active AP band " +
+                "${wifiBandLabel(configuration.band)}; following the active AP")
+            expectedBand = actualBand
         }
         // WPA2 vs WPA3 variants are fine: the live security is what the iPhone is told (see start()).
-        // Only an open/secured mismatch means the saved password cannot be right.
         if ((configuration.security == Iap2WirelessSecurity.NONE) != (expectedSecurity == Iap2WirelessSecurity.NONE)) {
-            throw WirelessStartupException(WirelessStartupFailure.HOTSPOT_CONFIGURATION,
-                "Manual hotspot security ${configuration.security} does not match configured " +
-                    "security $expectedSecurity",
-            )
+            onDiagnostic("saved security $expectedSecurity differs from the active AP security " +
+                "${configuration.security}; following the active AP")
+            // 车机热点是开放的，就不要再把保存的密码递给 iPhone。
+            if (configuration.security == Iap2WirelessSecurity.NONE) expectedPassphrase = ""
         }
+        expectedSecurity = configuration.security
         val frequency = configuration.frequencyMHz ?: return
-        when (expectedBand) {
-            ManualHotspotBand.GHZ_2_4 -> if (frequency !in 2_400..2_500) {
-                throw WirelessStartupException(WirelessStartupFailure.HOTSPOT_CONFIGURATION, "Manual hotspot is not running on 2.4 GHz")
-            }
-            ManualHotspotBand.GHZ_5 -> if (frequency !in 5_150..5_895) {
-                throw WirelessStartupException(WirelessStartupFailure.HOTSPOT_CONFIGURATION, "Manual hotspot is not running on 5 GHz")
-            }
-            ManualHotspotBand.AUTO -> Unit
+        val labelled = when (frequency) {
+            in 2_400..2_500 -> ManualHotspotBand.GHZ_2_4
+            in 5_150..5_895 -> ManualHotspotBand.GHZ_5
+            else -> null
+        }
+        if (labelled != null && expectedBand != ManualHotspotBand.AUTO && labelled != expectedBand) {
+            onDiagnostic("saved band differs from the active AP frequency ${frequency}MHz; following the active AP")
+            expectedBand = labelled
         }
     }
 
@@ -290,6 +299,7 @@ class ManualHotspotManager(
                 channel = channel,
                 frequencyMHz = wifiChannelToFrequencyMhz(channel, band),
                 security = mapSoftApSecurity(configuration.securityType),
+                passphrase = readSoftApPassphrase(configuration),
             )
         } catch (_: Throwable) {
             null
@@ -319,9 +329,28 @@ class ManualHotspotManager(
                 channel = channel,
                 frequencyMHz = wifiChannelToFrequencyMhz(channel, band),
                 security = mapWifiConfigurationSecurity(configuration),
+                passphrase = unquotePassphrase(configuration.preSharedKey),
             )
         } catch (_: Throwable) {
             null
+        }
+    }
+
+    @SuppressLint("PrivateApi")
+    private fun readSoftApPassphrase(configuration: SoftApConfiguration): String? = try {
+        (SoftApConfiguration::class.java.getMethod("getPassphrase").invoke(configuration) as? String)
+            ?.takeIf { it.isNotEmpty() }
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** preSharedKey 带引号保存；只剥引号，不做十六进制解码（密码本身可能就是纯 hex）。 */
+    private fun unquotePassphrase(value: String?): String? {
+        if (value.isNullOrEmpty()) return null
+        return if (value.length >= 2 && value.first() == '"' && value.last() == '"') {
+            value.substring(1, value.length - 1).ifEmpty { null }
+        } else {
+            value
         }
     }
 
@@ -382,6 +411,8 @@ class ManualHotspotManager(
         val channel: Int,
         val frequencyMHz: Int?,
         val security: Iap2WirelessSecurity,
+        /** 车机保存的热点密码；读不到时为 null，此时才回落到设置里的值。 */
+        val passphrase: String? = null,
     )
 
     private class LocalHotspotInterface(

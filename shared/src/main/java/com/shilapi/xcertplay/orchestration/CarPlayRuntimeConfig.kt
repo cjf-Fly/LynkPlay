@@ -112,11 +112,10 @@ class CarPlayRuntimeConfig(
             }
         }
         if (transport == CarPlayTransport.WIRELESS && wirelessHotspotMode == WirelessHotspotMode.MANUAL) {
+            // SSID 与密码都允许留空：留空表示"跟随车机当前热点"，由 ManualHotspotManager
+            // 在运行时从系统 AP 配置读取。只校验非法字符与长度。
             val ssid = manualHotspotSsid
-            require(!ssid.isNullOrBlank()) {
-                "manualHotspotSsid is required in manual hotspot mode"
-            }
-            require('\u0000' !in ssid) {
+            require(ssid == null || '\u0000' !in ssid) {
                 "manualHotspotSsid must not contain U+0000"
             }
             val passphrase = manualHotspotPassphrase.orEmpty()
@@ -131,6 +130,7 @@ class CarPlayRuntimeConfig(
             }
             require(
                 manualHotspotSecurity == ManualHotspotSecurity.OPEN ||
+                    passphrase.isEmpty() ||
                     passphrase.length in 8..63,
             ) {
                 "A passphrase between 8 and 63 characters is required for secured manual hotspots"
