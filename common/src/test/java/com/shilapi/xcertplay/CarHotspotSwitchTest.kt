@@ -65,6 +65,8 @@ class CarHotspotSwitchTest {
         activity.setTheme(android.R.style.Theme_Material_NoActionBar)
         AirPlayPersistence.saveWirelessHotspotMode(activity, WirelessHotspotMode.MANUAL)
         AirPlayPersistence.saveAutoStartOnBoot(activity, false)
+        // 出厂默认是开启的；这些用例验证的都是"车主把开关打开"时的授权流程，所以先置为关闭。
+        CarHotspotSettings.setEnabled(activity, false)
         controls = LinearLayout(activity)
         DiPlayActivity::class.java.getDeclaredMethod("renderBydAdbControls", LinearLayout::class.java,
             LocalAdb.Access::class.java).apply { isAccessible = true }.invoke(activity, controls, LocalAdb.Access.READY)

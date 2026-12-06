@@ -21,6 +21,32 @@ object CarHotspotSettings {
     fun setConfigWrite(context: Context, enabled: Boolean) =
         prefs(context).edit().putBoolean("config_write", enabled).apply()
 
+    // ---- 抢占式热点：连接时把车机热点改成固定名字，断开后还原 ----
+
+    /** 默认开启。车主把车机热点改了名，iPhone 侧保存的网络就失效，固定名字可以避免反复重配。 */
+    fun takeoverEnabled(context: Context): Boolean = prefs(context).getBoolean("takeover", true)
+
+    fun setTakeoverEnabled(context: Context, enabled: Boolean) =
+        prefs(context).edit().putBoolean("takeover", enabled).apply()
+
+    /** 抢占时使用的热点名。保持稳定，iPhone 才不会要求重新输入。 */
+    fun takeoverSsid(context: Context): String =
+        prefs(context).getString("takeover_ssid", DEFAULT_TAKEOVER_SSID)?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_TAKEOVER_SSID
+
+    fun setTakeoverSsid(context: Context, ssid: String) =
+        prefs(context).edit().putString("takeover_ssid", ssid).apply()
+
+    fun takeoverPassphrase(context: Context): String =
+        prefs(context).getString("takeover_passphrase", DEFAULT_TAKEOVER_PASSPHRASE)
+            ?.takeIf { it.length in 8..63 } ?: DEFAULT_TAKEOVER_PASSPHRASE
+
+    fun setTakeoverPassphrase(context: Context, passphrase: String) =
+        prefs(context).edit().putString("takeover_passphrase", passphrase).apply()
+
+    const val DEFAULT_TAKEOVER_SSID = "LynkPlay-CarPlay"
+    const val DEFAULT_TAKEOVER_PASSPHRASE = "lynkplay06"
+
     // Visibility is independent of the saved choice: ADB is only needed to grant permission.
     fun visible(bydAvailable: Boolean, access: LocalAdb.Access): Boolean =
         bydAvailable && (access == LocalAdb.Access.READY || access == LocalAdb.Access.NOT_APPROVED)

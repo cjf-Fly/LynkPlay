@@ -290,6 +290,8 @@ class CarPlayController(
         activeSession?.sendRemoteControlMessage(streamId, message) ?: false
 
     @Volatile private var hotspot: WirelessHotspotManager? = null
+    /** 抢占前的车机热点配置；会话结束后写回去，null 表示这次没有抢占。 */
+    @Volatile private var hotspotTakeoverBackup: com.shilapi.xcertplay.network.CarHotspotTakeover.Snapshot? = null
     @Volatile private var wifiScanPause: WifiScanPause? = null
     @Volatile private var bonjour: CarPlayBonjour? = null
     private val wirelessResourceLock = Any()
@@ -2532,12 +2534,25 @@ class CarPlayController(
             type.equals("disable-bluetooth", ignoreCase = true)
 
     private fun startWirelessHotspot(generation: Int): WirelessHotspotInfo {
-        val readyDeadline = System.nanoTime() + WirelessStartupPolicy.HOTSPOT_READY_MILLIS * 1_000_000
+        var readyDeadline = System.nanoTime() + WirelessStartupPolicy.HOTSPOT_READY_MILLIS * 1_000_000
         val hotspotMode = config.wirelessHotspotMode
         if (com.shilapi.xcertplay.network.CarHotspotSettings.shouldEnable(
                 appContext, config.transport == CarPlayTransport.WIRELESS, hotspotMode,
             )
         ) {
+            // 抢占一个固定热点名再开热点：车机热点名被 OTA/4S 店/其他应用改掉后，
+            // iPhone 里保存的网络会失效；固定名字可以避免车主反复重配。
+            if (com.shilapi.xcertplay.network.CarHotspotSettings.takeoverEnabled(appContext)) {
+                hotspotTakeoverBackup = com.shilapi.xcertplay.network.CarHotspotTakeover.acquire(
+                    appContext,
+                    ssid = com.shilapi.xcertplay.network.CarHotspotSettings.takeoverSsid(appContext),
+                    passphrase = com.shilapi.xcertplay.network.CarHotspotSettings.takeoverPassphrase(appContext),
+                    deadline = System.nanoTime() + HOTSPOT_TAKEOVER_MILLIS * 1_000_000,
+                    log = { debugLog("generation=$generation $it") },
+                )
+                // 抢占已经花掉的时间不算进热点就绪期限。
+                readyDeadline = System.nanoTime() + WirelessStartupPolicy.HOTSPOT_READY_MILLIS * 1_000_000
+            }
             val result = com.shilapi.xcertplay.network.CarHotspotTethering.enable(
                 appContext,
                 isCancelled = { isStaleWirelessRun(generation) ||
@@ -2850,6 +2865,21 @@ class CarPlayController(
             wirelessHandoffFellBack.set(false)
 
             if (service != null && owner != null) closeBestEffort("AirPlay service") { service.detachWireless(owner) }
+
+            // 热点关掉之后把车主原来的配置写回去，恢复放在锁外做，别让 ADB 往返卡住无线栈清理。
+            val takeover = hotspotTakeoverBackup
+            hotspotTakeoverBackup = null
+            if (takeover != null) {
+                val restoreContext = appContext
+                Thread({
+                    runCatching {
+                        Thread.sleep(600)
+                        com.shilapi.xcertplay.network.CarHotspotTakeover.restore(restoreContext, takeover) {
+                            debugLog(it)
+                        }
+                    }
+                }, "xcertplay-hotspot-restore").apply { isDaemon = true }.start()
+            }
         }
 
     private fun isBluetoothDeviceConnected(device: BluetoothDevice): Boolean = try {
@@ -3281,6 +3311,9 @@ class CarPlayController(
         private const val TELEPHONY_DROP = 3
         private val diagnosticAttempts = AtomicInteger()
         private const val IAP2_IPHONE_UUID = "00000000-deca-fade-deca-deafdecacafe"
+
+        /** 抢占热点要读一次、写一次车机配置，各走一趟 ADB；独立计时，不挤占后面的热点就绪期限。 */
+        private const val HOTSPOT_TAKEOVER_MILLIS = 8_000L
         // BluetoothProfile.A2DP_SINK and HEADSET_CLIENT, hidden from the public SDK.
         private const val PROFILE_A2DP_SINK = 11
         private const val PROFILE_HEADSET_CLIENT = 16

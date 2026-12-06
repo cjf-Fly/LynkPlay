@@ -47,6 +47,8 @@ object CarHotspotConfigWrite {
         credentials: HotspotCredentials,
         deadline: Long = Long.MAX_VALUE,
         isCancelled: () -> Boolean = { false },
+        /** Only the hotspot takeover sets this: the requested SSID replaces the car's saved one. */
+        renameSsid: Boolean = false,
         sdk: Int = Build.VERSION.SDK_INT,
         log: (String) -> Unit,
     ): WriteOutcome {
@@ -62,8 +64,13 @@ object CarHotspotConfigWrite {
             log("car hotspot config: credentials contain a line break")
             return WriteOutcome(Result.SKIPPED)
         }
+        if (renameSsid && sdk <= Build.VERSION_CODES.N_MR1) {
+            // The 7.1 app write keeps the car's saved SSID; a takeover rename needs the shell helper.
+            log("car hotspot config: Android 7.1 cannot rename the hotspot")
+            return WriteOutcome(Result.UNSUPPORTED_SDK)
+        }
         return if (sdk <= Build.VERSION_CODES.N_MR1) writeWithApp(context, credentials, log)
-        else writeWithAdb(context, credentials, deadline, isCancelled, log)
+        else writeWithAdb(context, credentials, deadline, isCancelled, log, renameSsid)
     }
 
     /** Android 7.1 stores raw (unquoted) SSID and passphrase, like the framework's own default AP configuration. */
@@ -171,6 +178,7 @@ object CarHotspotConfigWrite {
         deadline: Long,
         isCancelled: () -> Boolean,
         log: (String) -> Unit,
+        renameSsid: Boolean = false,
     ): WriteOutcome {
         val client = AtomicReference<LocalAdb?>()
         val outcome = AtomicReference<WriteOutcome?>()
@@ -188,7 +196,7 @@ object CarHotspotConfigWrite {
                 } else {
                     val timeout = ((deadline - System.nanoTime()) / 1_000_000L).coerceIn(1_000, 30_000).toInt()
                     outcome.set(writeAdb({ command, millis, input -> adb.shell(command, millis, input) },
-                        context.applicationInfo.sourceDir, credentials, timeout, log))
+                        context.applicationInfo.sourceDir, credentials, timeout, log, renameSsid))
                     outcome.get()?.result == Result.WRITTEN
                 }
             }
@@ -202,11 +210,12 @@ object CarHotspotConfigWrite {
         credentials: HotspotCredentials,
         timeoutMillis: Int,
         log: (String) -> Unit,
+        renameSsid: Boolean = false,
     ): WriteOutcome {
         val passphrase = credentials.passphrase.toByteArray(Charsets.UTF_8)
         val stdin = "${passphrase.size}\n".toByteArray(Charsets.UTF_8) + passphrase
         val reply = CarHotspotStartMain.parseApConfig(
-            shell(CarHotspotStartMain.apConfigCommand(apk, credentials), timeoutMillis, stdin))
+            shell(CarHotspotStartMain.apConfigCommand(apk, credentials, renameSsid), timeoutMillis, stdin))
         return when {
             reply != null && CarHotspotStartMain.apConfigAccepted(reply) ->
                 WriteOutcome(Result.WRITTEN, CarHotspotStartMain.apConfigSsid(reply))

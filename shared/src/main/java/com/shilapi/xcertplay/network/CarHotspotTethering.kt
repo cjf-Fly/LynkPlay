@@ -16,6 +16,9 @@ import java.util.concurrent.locks.ReentrantLock
  *  the saved configuration; writes happen once from the settings screen, after the driver confirms. */
 object CarHotspotTethering {
     private val startupLock = ReentrantLock()
+
+    /** A stop is one shell round trip; it is bounded so a hung helper cannot hold the wireless start. */
+    private const val STOP_TIMEOUT_MILLIS = 6_000L
     enum class Result(val diagnostic: String) {
         READY("Car hotspot is on"),
         PERMISSION_REQUIRED("Hotspot control permission is missing"),
@@ -82,6 +85,34 @@ object CarHotspotTethering {
 
     /** The shell's own tethering call ([CarHotspotStartMain]), for firmware without a hotspot command. */
     private fun shellTetheringHelper(context: Context): String = CarHotspotStartMain.command(context.applicationInfo.sourceDir)
+
+    /**
+     * Stops the car's Wi-Fi hotspot through the shell helper. A takeover rename needs this: an access
+     * point that is already running keeps broadcasting the SSID it was started with, so the rewritten
+     * configuration would otherwise only apply the next time the car starts it.
+     */
+    fun stop(context: Context, log: (String) -> Unit, timeoutMillis: Long = STOP_TIMEOUT_MILLIS): Boolean {
+        val deadline = System.nanoTime() + timeoutMillis * 1_000_000L
+        val client = AtomicReference<LocalAdb?>()
+        return CarHotspotAdbFallback.bounded(deadline, { false },
+            abort = { client.get()?.cancelPendingOperations() }) {
+            val adb = LocalAdb(AdbKeys.load(context))
+            client.set(adb)
+            adb.use {
+                val access = if (System.nanoTime() >= deadline) null else adb.connect(mayAsk = false)
+                if (access != LocalAdb.Access.READY) {
+                    log("car hotspot stop: ADB access=$access")
+                    false
+                } else {
+                    val timeout = ((deadline - System.nanoTime()) / 1_000_000L).coerceIn(1_000, 30_000).toInt()
+                    val reply = CarHotspotStartMain.parseApStop(
+                        adb.shell(CarHotspotStartMain.apStopCommand(context.applicationInfo.sourceDir), timeout))
+                    log("car hotspot stop: ${reply ?: "no reply"}")
+                    reply == "ok"
+                }
+            }
+        }
+    }
 
     internal fun describe(error: Throwable): String {
         val cause = (error as? InvocationTargetException)?.targetException ?: error

@@ -3299,6 +3299,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 card.addView(button(getString(R.string.settings_write_settings_allow), false) { openWriteSettingsAccess() },
                     matchButton(8, 54))
             }
+            hotspotTakeoverControls(card)
         }
     }
 
@@ -3378,6 +3379,84 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 card.addView(label(getString(R.string.btn_permissions_ready), 14, READY).apply {
                     setPadding(0, dp(6), 0, dp(4))
                 })
+            }
+            hotspotTakeoverControls(card)
+        }
+    }
+
+    /**
+     * 抢占式热点：把车机热点固定成车主填的名字。热点名被系统升级或别的应用改掉后，iPhone 里
+     * 保存的网络就失效；连接前统一改名、断开后还原，车主不用每次重新输入。
+     *
+     * 名字与密码放在弹窗里编辑：设置页的任何内嵌输入框都会被搜索框当成同级的 EditText。
+     */
+    private fun hotspotTakeoverControls(card: LinearLayout) {
+        if (!CarHotspotConfigWrite.supported()) return
+        toggle(card, getString(R.string.settings_takeover_title), getString(R.string.settings_takeover_description),
+            CarHotspotSettings.takeoverEnabled(this)) { enabled ->
+            CarHotspotSettings.setTakeoverEnabled(this, enabled)
+            if (enabled) render()
+        }
+        val current: TextView = label(getString(R.string.settings_takeover_current,
+            CarHotspotSettings.takeoverSsid(this)), 14, MUTED)
+        current.setPadding(0, dp(6), 0, dp(4))
+        card.addView(current)
+        card.addView(button(getString(R.string.settings_takeover_edit), false) { editTakeoverHotspot(current) },
+            matchButton(8, 54))
+    }
+
+    /** 固定热点名/密码的编辑弹窗；「读取」把车机当前配置填进来，车主在其基础上改。 */
+    private fun editTakeoverHotspot(summary: TextView) {
+        val dialogContext = appDialogContext()
+        val fields = column().apply { setPadding(dp(24), dp(12), dp(24), dp(12)) }
+        fields.addView(label(getString(R.string.settings_takeover_description), 14, MUTED))
+        val ssid = EditText(dialogContext).apply {
+            hint = getString(R.string.settings_takeover_ssid_hint)
+            setText(CarHotspotSettings.takeoverSsid(this@DiPlayActivity))
+            setSingleLine()
+        }
+        val password = EditText(dialogContext).apply {
+            hint = getString(R.string.settings_takeover_password_hint)
+            setText(CarHotspotSettings.takeoverPassphrase(this@DiPlayActivity))
+            setSingleLine()
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val read = button(getString(R.string.settings_hotspot_read), false) {
+            val config = runCatching { CarHotspotConfigReader.read(this@DiPlayActivity) }.getOrNull()
+            if (config == null) {
+                toast(getString(R.string.settings_hotspot_read_failed))
+            } else {
+                ssid.setText(config.ssid)
+                ssid.setSelection(ssid.text.length)
+                password.setText(config.passphrase)
+                password.setSelection(password.text.length)
+                toast(getString(R.string.settings_hotspot_read_ok, config.ssid))
+            }
+        }
+        val ssidRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        ssidRow.addView(ssid, LinearLayout.LayoutParams(0, -2, 1f))
+        ssidRow.addView(read, LinearLayout.LayoutParams(dp(104), dp(48)).apply { leftMargin = dp(8) })
+        fields.addView(ssidRow)
+        fields.addView(password)
+        val dialog = appDialogBuilder().setTitle(getString(R.string.settings_takeover_title))
+            .setView(fields)
+            .setPositiveButton(getString(R.string.save), null)
+            .setNegativeButton(getString(R.string.cancel), null)
+            .show()
+        // 校验失败时保持弹窗打开，车主可以直接改，不用重新进一遍。
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val name = ssid.text.toString().trim()
+            val secret = password.text.toString()
+            val valid = name.isNotEmpty() && name.toByteArray(Charsets.UTF_8).size <= 32 && secret.length in 8..63
+            if (!valid) {
+                toast(getString(R.string.settings_takeover_invalid))
+            } else {
+                CarHotspotSettings.setTakeoverSsid(this, name)
+                CarHotspotSettings.setTakeoverPassphrase(this, secret)
+                summary.text = getString(R.string.settings_takeover_current, name)
+                toast(getString(R.string.settings_takeover_saved, name))
+                dialog.dismiss()
             }
         }
     }

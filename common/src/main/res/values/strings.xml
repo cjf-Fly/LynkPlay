@@ -234,6 +234,14 @@
     <string name="settings_hotspot_read_ok">Loaded from the car hotspot: %1$s</string>
     <string name="settings_hotspot_read_ok_no_password">Loaded %1$s — the password could not be read, enter it manually</string>
     <string name="settings_hotspot_read_failed">Could not read the car hotspot configuration</string>
+    <string name="settings_takeover_title">Force a fixed hotspot name</string>
+    <string name="settings_takeover_description">Renames the car hotspot to the name below before connecting and restores the car\'s own settings afterwards. The iPhone only ever remembers one network, even when the car hotspot is renamed by an update or another app.</string>
+    <string name="settings_takeover_ssid_hint">Fixed hotspot name</string>
+    <string name="settings_takeover_password_hint">Fixed hotspot password</string>
+    <string name="settings_takeover_current">Fixed hotspot: %1$s</string>
+    <string name="settings_takeover_edit">Change fixed hotspot</string>
+    <string name="settings_takeover_saved">Fixed hotspot saved: %1$s</string>
+    <string name="settings_takeover_invalid">The name needs 1-32 bytes and the password 8-63 characters</string>
     <string name="hotspot_password_contains_u_0000">Hotspot password contains U+0000</string>
     <string name="hotspot_setup">Hotspot setup</string>
     <string name="hotspot_ssid">Hotspot SSID</string>

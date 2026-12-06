@@ -27,10 +27,12 @@ class CarHotspotSetupTest {
         context.getSharedPreferences("diplay", 0).edit().clear().commit()
     }
 
-    @Test fun freshInstallAndExistingHotspotConfigurationRemainOptedOut() {
-        assertFalse(CarHotspotSettings.enabled(context))
+    @Test fun freshInstallIsOptedInAndBecomesEligibleOnceConfigured() {
+        // 出厂默认开启只表示"允许 DiPlay 开车机热点"；名字与密码补齐后才具备启动条件。
+        assertTrue(CarHotspotSettings.enabled(context))
         configureHotspot()
-        assertFalse(eligible())
+        assertTrue(eligible())
+        assertFalse(CarHotspotSetup.shouldPrepare(context, wireless = false, hasSession = false))
     }
 
     @Test fun qualcommBydWithoutNavigationServicesCanReachHotspotSetup() {

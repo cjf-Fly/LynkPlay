@@ -63,7 +63,8 @@ class BydAdbSettingsUiTest {
         val page = LinearLayout(activity).apply { addView(controls); addView(advanced) }
         assertEquals(View.VISIBLE, controls.visibility)
         assertEquals(1, switches(controls).size)
-        assertFalse(CarHotspotSettings.enabled(activity))
+        // 出厂默认开启：点连接就由 DiPlay 直接开车机热点，不再要求车主先去设置里打勾。
+        assertTrue(CarHotspotSettings.enabled(activity))
         for (id in listOf(R.string.car_battery_for_the_iphone, R.string.wheel_speed_for_tunnels,
             R.string.video_while_parked, R.string.auto_car_hotspot_title)) {
             assertEquals(1, switches(page).count { it.contentDescription == activity.getString(id) })

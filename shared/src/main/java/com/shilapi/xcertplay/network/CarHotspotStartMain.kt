@@ -30,8 +30,13 @@ object CarHotspotStartMain {
     internal const val HEADER = "DIPLAY_HOTSPOT_START_V1"
     internal const val APCONFIG_HEADER = "DIPLAY_HOTSPOT_APCONFIG_V1"
     internal const val APCONFIG_READ_HEADER = "DIPLAY_HOTSPOT_APCONFIG_READ_V1"
+    internal const val APSTOP_HEADER = "DIPLAY_HOTSPOT_APSTOP_V1"
     private const val APCONFIG_COMMAND = "apconfig"
     private const val APCONFIG_READ_COMMAND = "apconfig-read"
+    private const val APSTOP_COMMAND = "apstop"
+
+    /** Third apconfig argument: the requested SSID wins over the car's saved one (hotspot takeover). */
+    internal const val RENAME_SSID_ARG = "rename"
     private const val DEADLINE_MS = 10_000L
     private const val RESULT_WAIT_MS = 5_000L
     private const val TETHERING_WIFI = 0
@@ -41,6 +46,7 @@ object CarHotspotStartMain {
     @JvmStatic fun main(args: Array<String>) {
         val apConfig = args.firstOrNull() == APCONFIG_COMMAND
         val apConfigRead = args.firstOrNull() == APCONFIG_READ_COMMAND
+        val apStop = args.firstOrNull() == APSTOP_COMMAND
         // A stuck Binder call must not leave a privileged helper running.
         Thread({ Thread.sleep(DEADLINE_MS); exitProcess(2) }, "hotspot-start-helper-deadline")
             .apply { isDaemon = true; start() }
@@ -48,6 +54,7 @@ object CarHotspotStartMain {
             when {
                 apConfig -> apConfig(args.drop(1).toTypedArray())
                 apConfigRead -> apConfigRead()
+                apStop -> apStop()
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> startWithTetheringManager()
                 else -> startWithConnectivity()
             }
@@ -57,6 +64,7 @@ object CarHotspotStartMain {
         val header = when {
             apConfigRead -> APCONFIG_READ_HEADER
             apConfig -> APCONFIG_HEADER
+            apStop -> APSTOP_HEADER
             else -> HEADER
         }
         println("$header|$result")
@@ -74,6 +82,7 @@ object CarHotspotStartMain {
         val configuration = Class.forName("android.net.wifi.SoftApConfiguration")
         if (args.size < 2) return "usage"
         val (ssid, band) = args
+        val rename = args.getOrNull(2) == RENAME_SSID_ARG
         val passphrase = readPassphrase() ?: return "usage"
         val wifi = Class.forName("android.net.wifi.IWifiManager\$Stub")
             .getMethod("asInterface", IBinder::class.java)
@@ -87,7 +96,12 @@ object CarHotspotStartMain {
         }
         val builderType = builder.javaClass
         val saved = current?.javaClass?.methods?.firstOrNull { it.name == "getSsid" }?.invoke(current) as? String
-        val effective = saved?.takeIf { it.isNotEmpty() } ?: ssid
+        // The takeover rename is the one caller that owns the SSID; every other write keeps the car's.
+        val effective = if (rename) {
+            ssid
+        } else {
+            saved?.takeIf { it.isNotEmpty() } ?: ssid
+        }
         builderType.getMethod("setSsid", String::class.java).invoke(builder, effective)
         val security = current?.javaClass?.methods?.firstOrNull { it.name == "getSecurityType" }?.invoke(current) as? Int
         // An open hotspot from DiPlay must not strip the car's saved password; if the car's security
@@ -161,6 +175,34 @@ object CarHotspotStartMain {
         val security = type.methods.firstOrNull { it.name == "getSecurityType" }?.invoke(config) as? Int
             ?: return "unsupported"
         return "ok|${b64(ssid)}|${b64(passphrase)}|$security"
+    }
+
+    /**
+     * Stops Wi-Fi tethering through the shell's own tethering service. Needed before a takeover
+     * rename: a running access point keeps broadcasting the SSID it was started with.
+     */
+    private fun apStop(): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) stopWithTetheringManager() else stopWithConnectivity()
+
+    private fun stopWithConnectivity(): String {
+        val binder = service("connectivity") ?: return "unsupported"
+        val service = Class.forName("android.net.IConnectivityManager\$Stub")
+            .getMethod("asInterface", IBinder::class.java).invoke(null, binder) ?: return "unsupported"
+        val method = service.javaClass.methods.firstOrNull {
+            it.name == "stopTethering" && it.parameterTypes.contentEquals(arrayOf(Int::class.javaPrimitiveType))
+        } ?: return "unsupported"
+        method.invoke(service, TETHERING_WIFI)
+        return "ok"
+    }
+
+    private fun stopWithTetheringManager(): String {
+        val connector = service("tethering") ?: return "unsupported"
+        val managerType = Class.forName("android.net.TetheringManager")
+        val manager = managerType.getDeclaredConstructor(Context::class.java, Supplier::class.java)
+            .apply { isAccessible = true }
+            .newInstance(ShellContext(), Supplier<IBinder> { connector })
+        managerType.getMethod("stopTethering", Int::class.javaPrimitiveType).invoke(manager, TETHERING_WIFI)
+        return "ok"
     }
 
     private fun currentSoftAp(wifi: Any): Any? = try {
@@ -254,12 +296,15 @@ object CarHotspotStartMain {
     /** "requested" when the call returned without a result yet; "result 0" is TETHER_ERROR_NO_ERROR. */
     fun accepted(reply: String?): Boolean = reply == "requested" || reply == "result 0"
 
-    fun apConfigCommand(apk: String, credentials: HotspotCredentials): String {
+    fun apConfigCommand(apk: String, credentials: HotspotCredentials, renameSsid: Boolean = false): String {
         fun quoted(value: String) = "'" + value.replace("'", "'\"'\"'") + "'"
-        return "${command(apk)} $APCONFIG_COMMAND ${quoted(credentials.ssid)} ${credentials.band.name}"
+        val rename = if (renameSsid) " $RENAME_SSID_ARG" else ""
+        return "${command(apk)} $APCONFIG_COMMAND ${quoted(credentials.ssid)} ${credentials.band.name}$rename"
     }
 
     fun apConfigReadCommand(apk: String): String = "${command(apk)} $APCONFIG_READ_COMMAND"
+
+    fun apStopCommand(apk: String): String = "${command(apk)} $APSTOP_COMMAND"
 
     /** The apconfig helper's reply, or null when its protocol line is missing. */
     fun parseApConfig(output: String?): String? {
@@ -270,6 +315,12 @@ object CarHotspotStartMain {
     /** The apconfig-read helper's reply, or null when its protocol line is missing. */
     fun parseApConfigRead(output: String?): String? {
         val prefix = "$APCONFIG_READ_HEADER|"
+        return output?.lineSequence()?.map(String::trim)?.lastOrNull { it.startsWith(prefix) }?.removePrefix(prefix)
+    }
+
+    /** The apstop helper's reply ("ok", "unsupported", …), or null when its protocol line is missing. */
+    fun parseApStop(output: String?): String? {
+        val prefix = "$APSTOP_HEADER|"
         return output?.lineSequence()?.map(String::trim)?.lastOrNull { it.startsWith(prefix) }?.removePrefix(prefix)
     }
 

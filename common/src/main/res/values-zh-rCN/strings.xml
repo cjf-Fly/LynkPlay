@@ -228,6 +228,14 @@
     <string name="settings_hotspot_read_ok">已从车机热点读取：%1$s</string>
     <string name="settings_hotspot_read_ok_no_password">已读取 %1$s，但密码读不到，请手动填写</string>
     <string name="settings_hotspot_read_failed">读取失败：车机热点配置不可读</string>
+    <string name="settings_takeover_title">固定热点名（抢占）</string>
+    <string name="settings_takeover_description">连接前把车机热点改成下面这个名字，断开后再还原车机原配置。即使热点名被系统升级或其他应用改掉，iPhone 也只需要记住一次网络。</string>
+    <string name="settings_takeover_ssid_hint">固定热点名</string>
+    <string name="settings_takeover_password_hint">固定热点密码</string>
+    <string name="settings_takeover_current">固定热点：%1$s</string>
+    <string name="settings_takeover_edit">修改固定热点</string>
+    <string name="settings_takeover_saved">已保存固定热点：%1$s</string>
+    <string name="settings_takeover_invalid">名字需 1–32 字节，密码需 8–63 位</string>
     <string name="hotspot_password_contains_u_0000">热点密码包含 U+0000</string>
     <string name="hotspot_setup">热点设置</string>
     <string name="hotspot_ssid">热点 SSID</string>
