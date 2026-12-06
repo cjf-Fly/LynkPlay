@@ -7,7 +7,11 @@ import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
 object CarHotspotSettings {
     private fun prefs(context: Context) = context.getSharedPreferences("diplay_car_hotspot", Context.MODE_PRIVATE)
 
-    fun enabled(context: Context): Boolean = prefs(context).getBoolean("auto_enable", false)
+    /**
+     * 默认开启：点击连接就由控制器直接开启车机热点，不再要求车主先去设置里手动打开。
+     * 关掉这个开关才回到"热点关着就提示手动打开"的旧行为。
+     */
+    fun enabled(context: Context): Boolean = prefs(context).getBoolean("auto_enable", true)
 
     fun setEnabled(context: Context, enabled: Boolean) =
         prefs(context).edit().putBoolean("auto_enable", enabled).apply()

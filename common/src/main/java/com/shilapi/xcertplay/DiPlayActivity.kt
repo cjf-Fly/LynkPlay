@@ -3962,8 +3962,10 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             } else LinearLayout.LayoutParams(-1, -2))
             option.addView(button("${if (mode == candidate) "✓  " else ""}${titles[index]}", mode == candidate) {
                 if (candidate == WirelessHotspotMode.MANUAL) {
-                    pendingCarHotspotSetup = true
-                    render()
+                    // 车机热点模式不需要预先保存任何东西：热点名与密码每次都从车机当前 AP 读取，
+                    // 车主改了 Wi-Fi 配置也不会失效。选中即生效。
+                    pendingCarHotspotSetup = false
+                    applyWirelessLink(candidate)
                 } else if (candidate == WirelessHotspotMode.EXISTING_WIFI) {
                     askHotspotCredentials(existingWifi = true) { ssid, password, _, _ ->
                         AirPlayPersistence.saveExistingWifiCredentials(this, ssid, password)
@@ -6119,9 +6121,14 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         // 连接控制器接管热点就绪检查，取消界面侧的预准备任务。
         hotspotPreparation.cancel()
         explicitWirelessSelection = false
-        if (wireless && pendingCarHotspotSetup) { toast(getString(R.string.save_your_hotspot_details_in_connection_setup_first)); page = "connection"; render(); return }
+        // 自动开热点开启时不再要求手填热点详情：ManualHotspotManager 会跟随车机当前 AP，
+        // 热点名/密码改了也不用重新保存。只有关掉自动开热点、必须靠车主手动开时，才需要这些细节。
+        val autoHotspot = com.shilapi.xcertplay.network.CarHotspotSettings.enabled(this) &&
+            com.shilapi.xcertplay.network.CarHotspotTethering.permitted(this)
+        if (wireless && pendingCarHotspotSetup && !autoHotspot) { toast(getString(R.string.save_your_hotspot_details_in_connection_setup_first)); page = "connection"; render(); return }
         if (setupError != null) { toast(setupError!!); return }
-        if (wireless && AirPlayPersistence.loadWirelessHotspotMode(this) == WirelessHotspotMode.MANUAL &&
+        if (wireless && !autoHotspot &&
+            AirPlayPersistence.loadWirelessHotspotMode(this) == WirelessHotspotMode.MANUAL &&
             hotspotError(storedSsid(), storedPassword()) != null) {
             pendingCarHotspotSetup = true
             page = "connection"
@@ -6129,7 +6136,8 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             toast(getString(R.string.save_the_name_and_password_from_the_car_s_hotspot_settings))
             return
         }
-        if (wireless && carHotspotOff()) { carHotspotOffDialog(); return }
+        // 自动开热点交给控制器；这里拦住只会在车主点到连接后把人赶去设置页。
+        if (wireless && !autoHotspot && carHotspotOff()) { carHotspotOffDialog(); return }
         if (wireless && DiPlayPreferences.phoneAddress(this) == null) {
             pendingWireless = true; choosePhone(); return
         }
